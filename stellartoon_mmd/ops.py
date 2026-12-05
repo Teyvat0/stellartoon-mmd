@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # 操作符与界面
 import os
 
@@ -12,6 +13,8 @@ ADDON_ID = __package__
 
 # 扫描结果缓存：{角色目录: (MaterialData 列表, TextureIndex)}
 _cache = {}
+# 模板检查结果缓存：{abspath: (mtime, ok, missing)}
+_tpl_status_cache = {}
 
 
 def prefs(context=None):
@@ -20,21 +23,51 @@ def prefs(context=None):
     return addon.preferences if addon else None
 
 
+def _cached_template_status(path):
+    if not path:
+        return False, ['未设置']
+    norm = os.path.normpath(path)
+    try:
+        mtime = os.path.getmtime(norm) if os.path.isfile(norm) else None
+    except OSError:
+        mtime = None
+    cached = _tpl_status_cache.get(norm)
+    if cached and cached[0] == mtime:
+        return cached[1], cached[2]
+    ok, missing = builder.template_status(norm)
+    _tpl_status_cache[norm] = (mtime, ok, missing)
+    return ok, missing
+
+
 def load_character(char_dir, facemap_dir, refresh=False):
-    key = (os.path.normcase(os.path.normpath(char_dir)), facemap_dir or '')
+    norm_dir = os.path.normpath(char_dir)
+    key = (os.path.normcase(norm_dir), facemap_dir or '')
     if refresh or key not in _cache:
-        mats = scan_materials(char_dir)
+        mats = scan_materials(norm_dir)
         index = TextureIndex()
-        index.add_dir(char_dir)
-        # 角色目录里没有的贴图（如通用 FaceMap）去上一级、面部阴影目录里找
+        index.add_dir(norm_dir, recursive=True)
+        # 角色目录里没有的贴图（如通用 FaceMap 或上一级角色共用贴图）去上一级和面部阴影目录找
+        parent_dir = os.path.dirname(norm_dir)
+        if parent_dir and parent_dir != norm_dir and os.path.isdir(parent_dir):
+            base_low = os.path.basename(norm_dir).lower()
+            # 若选的是皮肤/材质子目录则递归扫描父级；否则仅扫描父级直属文件，避免扫穿整个 Characters 大库
+            index.add_dir(parent_dir, recursive=(base_low in ('materials', 'textures', 'default', 'skin', 'base', '00')))
         if facemap_dir:
-            index.add_dir(facemap_dir)
+            index.add_dir(facemap_dir, recursive=True)
         _cache[key] = (mats, index)
     return _cache[key]
 
 
 def active_armature(context):
     return matching.find_armature(context.active_object)
+
+
+def _target_armature(context, st):
+    """优先对齐当前选中骨架；未选中时才回退上次扫描记住的骨架。"""
+    active = active_armature(context)
+    if active is not None:
+        return active
+    return bpy.data.objects.get(st.armature) if st.armature else None
 
 
 # ---------------------------------------------------------------- 数据
@@ -65,8 +98,11 @@ def _guess_char_name(path):
 
 
 def _on_char_dir(self, _context):
-    if self.char_dir and not self.char_name:
-        self.char_name = _guess_char_name(bpy.path.abspath(self.char_dir))
+    if self.char_dir:
+        guessed = _guess_char_name(bpy.path.abspath(self.char_dir))
+        if not self.char_name or self.char_name == self.last_auto_name:
+            self.char_name = guessed
+            self.last_auto_name = guessed
 
 
 def _light_target_poll(self, obj):
@@ -77,6 +113,7 @@ class STMMD_Settings(bpy.types.PropertyGroup):
     char_dir: StringProperty(name='角色资源目录', subtype='DIR_PATH', update=_on_char_dir,
                              description='HoyoToon-Assets 里的角色文件夹（包含 Materials 和 Textures）')
     char_name: StringProperty(name='角色名', description='生成的材质、空物体用这个名字区分')
+    last_auto_name: StringProperty()
     facemap_override: StringProperty(name='指定面部阴影图', subtype='FILE_PATH',
                                      description='留空则按脸部 JSON 里的 _FaceMap 名字自动找')
     outline: BoolProperty(name='描边', default=True)
@@ -84,17 +121,17 @@ class STMMD_Settings(bpy.types.PropertyGroup):
                                description='描边粗细随相机距离保持一致（需要场景相机）')
     outline_scale: FloatProperty(name='描边倍率', default=1.0, min=0.0, soft_max=5.0)
     face_outline_scale: FloatProperty(name='脸部描边倍率', default=1.0, min=0.0, soft_max=5.0,
-                                      description='只乘到脸/眉/嘴的描边上。游戏里脸部描边本来就细，且粗细靠顶点色控制，MMD 模型没有这份顶点色')
+                                      description='只乘到纯脸部材质网格的描边上')
     light_target: PointerProperty(name='跟随灯光', type=bpy.types.Object, poll=_light_target_poll,
-                                  description='日光/聚光/面光按方向跟随；点光或普通物体（如天空里的太阳模型）按位置跟随')
+                                  description='日光/聚光/面光按方向跟随；点光或普通物体按位置跟随')
     emission: BoolProperty(name='自发光', default=False,
-                           description='按 JSON 的 _EmissionIntensity 开启身体/头发自发光。部分角色（如爻光）主贴图 alpha 不是发光遮罩，开了会过曝')
+                           description='按 JSON 的 _EmissionIntensity 开启身体/头发自发光。开启透明裁切的材质自动排除防过曝')
     split: BoolProperty(name='按材质拆分', default=True,
                         description='应用前用 mmd_tools 的“按材质分开”把网格拆成每个材质一个物体，便于之后单独调试')
     scene_settings: BoolProperty(name='调整场景色彩', default=True,
-                                 description='色彩管理改为 Standard，EEVEE 旧版开启弱辉光')
+                                 description='色彩管理改为 Standard，并自动开启 Goo Engine 反射/折射与弱辉光')
     use_uv1: BoolProperty(name='背面用 UV1', default=True,
-                          description='模板对背面（如裙子内侧）改用第二套 UV 采样贴图；MMD 模型的 UV1 不是游戏 UV1 时关掉')
+                          description='在含 UV1 的网格上对背面使用第二套 UV 采样贴图；缺 UV1 的单网格会自动回退 UV0')
     jsons: CollectionProperty(type=STMMD_JsonItem)
     items: CollectionProperty(type=STMMD_MatItem)
     items_index: IntProperty()
@@ -115,7 +152,7 @@ class STMMD_Prefs(bpy.types.AddonPreferences):
     def draw(self, context):
         col = self.layout.column()
         col.prop(self, 'template_path')
-        ok, missing = builder.template_status(bpy.path.abspath(self.template_path)) if self.template_path else (False, ['未设置'])
+        ok, missing = _cached_template_status(bpy.path.abspath(self.template_path)) if self.template_path else (False, ['未设置'])
         row = col.row()
         row.label(text='模板可用' if ok else '模板不可用: ' + '，'.join(missing[:4]),
                   icon='CHECKMARK' if ok else 'ERROR')
@@ -127,7 +164,7 @@ class STMMD_Prefs(bpy.types.AddonPreferences):
 class STMMD_OT_scan(bpy.types.Operator):
     bl_idname = 'stmmd.scan'
     bl_label = '读取并自动匹配'
-    bl_description = '读取角色目录里的材质 JSON，并按贴图内容匹配模型的每个材质'
+    bl_description = '读取角色目录里的材质 JSON，并按贴图内容匹配模型的每个材质（已替换模型可二次读取并保留原绑定）'
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
@@ -146,11 +183,15 @@ class STMMD_OT_scan(bpy.types.Operator):
             self.report({'ERROR'}, '目录里没有可用的角色材质 JSON')
             return {'CANCELLED'}
         if not st.char_name:
-            st.char_name = _guess_char_name(char_dir)
+            guessed = _guess_char_name(char_dir)
+            st.char_name = guessed
+            st.last_auto_name = guessed
         st.armature = arm.name
 
         st.jsons.clear()
+        by_stem = {}
         for md in mats:
+            by_stem[md.stem] = md
             it = st.jsons.add()
             it.name = md.stem
             it.path = md.path
@@ -167,29 +208,52 @@ class STMMD_OT_scan(bpy.types.Operator):
             if cur is None or (cur.variant != 'D' and md.variant == 'D'):
                 by_tex[tp] = md
 
-        meshes = matching.model_meshes(arm)
+        meshes = matching.model_meshes(arm, context.scene)
+        saved_bindings = matching.existing_bindings(meshes)
+        collected = matching.collect_materials(meshes)
         st.items.clear()
         matched = 0
         unsure = 0
-        for m in matching.collect_materials(meshes):
-            it = st.items.add()
-            it.name = m.name
-            it.display = matching.mmd_display_name(m)
-            it.outline = matching.wants_outline(m)
-            src = matching.base_texture_path(m)
-            best, best_d, sure = matching.pick_match(src, list(by_tex.items())) if src else (None, None, False)
-            if best is not None:
-                it.target = best.stem
-                it.score = best_d
-                matched += 1
-                if not sure:
-                    unsure += 1
-            else:
-                it.target = ''
-                it.score = best_d if best_d is not None else -1.0
-        msg = f'{len(st.items)} 个材质，自动匹配 {matched} 个'
+        kept_saved = 0
+        wm = context.window_manager
+        total = max(1, len(collected))
+        wm.progress_begin(0, total)
+        try:
+            for idx, m in enumerate(collected):
+                wm.progress_update(idx)
+                it = st.items.add()
+                it.name = m.name
+                it.display = matching.mmd_display_name(m)
+                if m.name in saved_bindings and saved_bindings[m.name][0] in by_stem:
+                    saved_stem, saved_ol = saved_bindings[m.name]
+                    it.target = saved_stem
+                    it.outline = saved_ol
+                    it.score = 0.0
+                    matched += 1
+                    kept_saved += 1
+                    continue
+                it.outline = matching.wants_outline(m)
+                src = matching.base_texture_source(m)
+                best, best_d, sure = (
+                    matching.pick_match(src, list(by_tex.items()), mat_name=f'{it.display} {m.name}')
+                    if (src[0] or src[1]) else (None, None, False)
+                )
+                if best is not None:
+                    it.target = best.stem
+                    it.score = best_d
+                    matched += 1
+                    if not sure:
+                        unsure += 1
+                else:
+                    it.target = ''
+                    it.score = best_d if best_d is not None else -1.0
+        finally:
+            wm.progress_end()
+        msg = f'{len(st.items)} 个材质，匹配 {matched} 个'
+        if kept_saved:
+            msg += f'（保留上次绑定 {kept_saved} 个）'
         if unsure:
-            msg += f'（其中 {unsure} 个贴图被 MMD 作者改过，按“最像”匹配）'
+            msg += f'（其中 {unsure} 个按“最像”匹配）'
         self.report({'INFO'}, msg + '；请检查列表后点“应用”')
         return {'FINISHED'}
 
@@ -203,14 +267,30 @@ class STMMD_OT_apply(bpy.types.Operator):
     def execute(self, context):
         st = context.scene.stmmd
         p = prefs(context)
-        tpl = bpy.path.abspath(p.template_path) if p else ''
-        arm = bpy.data.objects.get(st.armature) or active_armature(context)
+        if p is None or not p.template_path:
+            self.report({'ERROR'}, '请先在插件偏好设置里选择模板 .blend')
+            return {'CANCELLED'}
+        tpl = bpy.path.abspath(p.template_path)
+        arm = _target_armature(context, st)
         if arm is None:
-            self.report({'ERROR'}, '找不到模型骨架，请先点“读取并自动匹配”')
+            self.report({'ERROR'}, '找不到模型骨架，请先选中模型并点“读取并自动匹配”')
+            return {'CANCELLED'}
+        if st.armature and arm.name != st.armature:
+            self.report({'ERROR'}, f'当前选中模型 ({arm.name}) 与列表模型 ({st.armature}) 不一致，请先点“读取并自动匹配”')
             return {'CANCELLED'}
         if not st.items:
             self.report({'ERROR'}, '材质列表为空，请先点“读取并自动匹配”')
             return {'CANCELLED'}
+
+        # 拆分前集中校验，避免中途失败把模型拆散且返回 CANCELLED
+        ok, miss = builder.template_status(tpl)
+        if not ok:
+            self.report({'ERROR'}, '模板不可用，缺少: ' + '、'.join(miss[:4]))
+            return {'CANCELLED'}
+        if builder.find_head_bone(arm) is None:
+            self.report({'ERROR'}, '找不到头部骨骼（頭 / head），无法放置头部方向空物体')
+            return {'CANCELLED'}
+
         char_dir = bpy.path.abspath(st.char_dir)
         mats, index = load_character(char_dir, bpy.path.abspath(p.facemap_dir) if p else '')
         by_stem = {md.stem: md for md in mats}
@@ -227,6 +307,17 @@ class STMMD_OT_apply(bpy.types.Operator):
         if not data:
             self.report({'ERROR'}, '没有任何材质指定了游戏材质')
             return {'CANCELLED'}
+
+        meshes = matching.model_meshes(arm, context.scene)
+        if not meshes:
+            self.report({'ERROR'}, '当前场景下找不到该骨架的网格物体')
+            return {'CANCELLED'}
+        if st.split:
+            hidden = [o.name for o in meshes if len(o.material_slots) > 1 and o.hide_viewport]
+            if hidden:
+                self.report({'ERROR'}, '以下待拆分网格在视图中被禁用 (hide_viewport): ' + '、'.join(hidden[:4]))
+                return {'CANCELLED'}
+
         opts = {
             'outline': st.outline,
             'screen_space': st.screen_space,
@@ -240,7 +331,6 @@ class STMMD_OT_apply(bpy.types.Operator):
         if st.screen_space and context.scene.camera is None:
             self.report({'WARNING'}, '场景没有相机，屏幕空间描边已改为世界空间')
         char = (st.char_name or arm.name).strip()
-        meshes = matching.model_meshes(arm)
         try:
             if st.split:
                 meshes, n_split = builder.split_by_materials(context, arm, meshes)
@@ -253,7 +343,6 @@ class STMMD_OT_apply(bpy.types.Operator):
             return {'CANCELLED'}
         for w in warnings:
             self.report({'WARNING'}, w)
-        builder.set_goo_render(context.scene)
         if st.light_target:
             try:
                 builder.link_light(context.scene, st.light_target)
@@ -274,13 +363,17 @@ class STMMD_OT_update_outlines(bpy.types.Operator):
     def execute(self, context):
         st = context.scene.stmmd
         p = prefs(context)
-        arm = bpy.data.objects.get(st.armature) or active_armature(context)
+        if p is None or not p.template_path:
+            self.report({'ERROR'}, '请先在插件偏好设置里选择模板 .blend')
+            return {'CANCELLED'}
+        arm = _target_armature(context, st)
         if arm is None:
+            self.report({'ERROR'}, '请先选中已应用插件的 MMD 模型')
             return {'CANCELLED'}
         opts = {'outline': st.outline, 'screen_space': st.screen_space, 'outline_scale': st.outline_scale,
                 'face_outline_scale': st.face_outline_scale}
         try:
-            n = builder.update_outlines(context, arm, matching.model_meshes(arm),
+            n = builder.update_outlines(context, arm, matching.model_meshes(arm, context.scene),
                                         bpy.path.abspath(p.template_path), opts)
         except builder.BuildError as e:
             self.report({'ERROR'}, str(e))
@@ -300,10 +393,11 @@ class STMMD_OT_revert(bpy.types.Operator):
 
     def execute(self, context):
         st = context.scene.stmmd
-        arm = bpy.data.objects.get(st.armature) or active_armature(context)
+        arm = _target_armature(context, st)
         if arm is None:
+            self.report({'ERROR'}, '请先选中要还原的 MMD 模型')
             return {'CANCELLED'}
-        n = builder.revert_model(context, arm, matching.model_meshes(arm))
+        n = builder.revert_model(context, arm, matching.model_meshes(arm, context.scene))
         self.report({'INFO'}, f'还原 {n} 个材质槽')
         return {'FINISHED'}
 
@@ -312,12 +406,19 @@ class STMMD_OT_select_light(bpy.types.Operator):
     bl_idname = 'stmmd.select_light'
     bl_label = '选中主光方向'
     bl_description = '选中 Main Light Direction 空物体，旋转它即可改变光照方向'
+    bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         light = context.scene.get('stmmd_light')
         if not isinstance(light, bpy.types.Object) or light.name not in context.view_layer.objects:
             self.report({'ERROR'}, '还没有创建主光方向，先应用一次')
             return {'CANCELLED'}
+        if light.hide_viewport:
+            self.report({'ERROR'}, 'Main Light Direction 在视图中被禁用 (hide_viewport)')
+            return {'CANCELLED'}
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        light.hide_set(False)
         for o in context.selected_objects:
             o.select_set(False)
         light.select_set(True)
@@ -401,6 +502,10 @@ class STMMD_PT_main(bpy.types.Panel):
                 box.label(text='· ' + t)
             box.operator('stmmd.fix_render', icon='CHECKMARK')
         layout.label(text=f'模型: {arm.name}' if arm else '未选中 MMD 模型', icon='ARMATURE_DATA')
+        if st.items and arm and st.armature and arm.name != st.armature:
+            warn_box = layout.box()
+            warn_box.alert = True
+            warn_box.label(text=f'当前列表属于 {st.armature}，请为 {arm.name} 重新匹配', icon='ERROR')
         col = layout.column(align=True)
         col.prop(st, 'char_dir', text='')
         col.prop(st, 'char_name')
@@ -462,6 +567,10 @@ def register():
 
 
 def unregister():
-    del bpy.types.Scene.stmmd
+    _cache.clear()
+    _tpl_status_cache.clear()
+    matching._thumb_cache.clear()
+    if hasattr(bpy.types.Scene, 'stmmd'):
+        del bpy.types.Scene.stmmd
     for c in reversed(classes):
         bpy.utils.unregister_class(c)

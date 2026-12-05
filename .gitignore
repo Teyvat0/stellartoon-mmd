@@ -1,5 +1,6 @@
 __pycache__/
 *.pyc
+*.pyo
 *.blend
 *.blend1
 *.blend2
@@ -7,3 +8,4 @@ dist/
 .vscode/
 .idea/
 Thumbs.db
+.DS_Store

@@ -1,0 +1,17 @@
+schema_version = "1.0.0"
+
+id = "stellartoon_mmd"
+version = "0.1.1"
+name = "StellarToon MMD"
+tagline = "一键将 MMD 模型材质替换为 StellarToon（星穹铁道风格）节点组并绑定主光与描边"
+maintainer = "Teyvat0"
+type = "add-on"
+
+website = "https://github.com/Teyvat0/stellartoon-mmd"
+tags = ["Material", "Render"]
+
+blender_version_min = "3.6.0"
+
+license = [
+  "SPDX:GPL-3.0-or-later",
+]

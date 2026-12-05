@@ -1,9 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # 读取 HoyoToon-Assets 导出的游戏材质 JSON（Unity Material dump）
 import json
 import os
 import re
 
 IMAGE_EXTS = ('.png', '.tga', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.dds')
+_EXT_RANK = {ext: idx for idx, ext in enumerate(IMAGE_EXTS)}
 
 KIND_FACE = 'FACE'
 KIND_HAIR = 'HAIR'
@@ -23,7 +25,7 @@ _IGNORED_SHADER_WORDS = ('particle', 'stencil', '/ui', 'ui/', 'glassedges', 'spe
 
 
 def _pairs_to_dict(value):
-    """m_Floats / m_Colors / m_TexEnvs 有两种格式：字典，或 [{Key, Value}] / [{first, second}] 列表。"""
+    """m_Floats / m_Ints / m_Colors / m_TexEnvs 有两种格式：字典，或 [{Key, Value}] / [{first, second}] 列表。"""
     if isinstance(value, dict):
         return dict(value)
     out = {}
@@ -41,10 +43,29 @@ def _pairs_to_dict(value):
     return out
 
 
+def _to_float(value, default):
+    if value is None:
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _to_color(v):
-    if isinstance(v, dict) and 'r' in v:
-        return (float(v.get('r', 0)), float(v.get('g', 0)), float(v.get('b', 0)), float(v.get('a', 1)))
-    return None
+    if not isinstance(v, dict) or not any(ch in v for ch in ('r', 'g', 'b', 'a')):
+        return None
+    r = _to_float(v.get('r'), 0.0)
+    g = _to_float(v.get('g'), 0.0)
+    b = _to_float(v.get('b'), 0.0)
+    a = _to_float(v.get('a'), 1.0)
+    if None in (r, g, b, a):
+        return None
+    return (r, g, b, a)
+
+
+def _strip_hash_suffix(stem):
+    return re.sub(r'#\d+$', '', stem)
 
 
 class MaterialData:
@@ -65,6 +86,12 @@ class MaterialData:
                 self.floats[k] = float(v)
             except (TypeError, ValueError):
                 pass
+        self.ints = {}
+        for k, v in _pairs_to_dict(props.get('m_Ints')).items():
+            try:
+                self.ints[k] = int(v)
+            except (TypeError, ValueError):
+                pass
         self.colors = {}
         for k, v in _pairs_to_dict(props.get('m_Colors')).items():
             c = _to_color(v)
@@ -82,6 +109,8 @@ class MaterialData:
     def get(self, key):
         if key in self.floats:
             return self.floats[key]
+        if key in self.ints:
+            return self.ints[key]
         if key in self.colors:
             return self.colors[key]
         return None
@@ -92,17 +121,18 @@ class MaterialData:
 
     @property
     def variant(self):
-        m = re.search(r'_([DS])$', self.stem)
+        base = _strip_hash_suffix(self.stem)
+        m = re.search(r'_([DS])$', base)
         return m.group(1) if m else ''
 
     @property
     def group_key(self):
-        return re.sub(r'_[DS]$', '', self.stem)
+        return re.sub(r'_[DS]$', '', _strip_hash_suffix(self.stem))
 
     @property
     def kind(self):
         s = self.shader.lower()
-        n = self.stem.lower()
+        n = _strip_hash_suffix(self.stem).lower()
         if 'characterface' in s or '_facemap' in {k.lower() for k in self.textures} or n.endswith('_mat_face'):
             return KIND_FACE
         if 'characterhair' in s or '_mat_hair' in n:
@@ -123,8 +153,9 @@ def scan_materials(root):
     found = []
     if not root or not os.path.isdir(root):
         return found
-    for dirpath, _dirs, files in os.walk(root):
-        for fn in files:
+    for dirpath, dirs, files in os.walk(root):
+        dirs.sort()
+        for fn in sorted(files):
             if not fn.lower().endswith('.json'):
                 continue
             try:
@@ -138,39 +169,48 @@ def scan_materials(root):
 
 
 class TextureIndex:
-    """按文件名（不含扩展名，忽略大小写）查找贴图。先加入的目录优先。"""
+    """按文件名（不含扩展名，忽略大小写）查找贴图。先加入的目录优先，同批内按扩展名优先级稳定排序。"""
 
     def __init__(self):
         self._by_stem = {}
         self._dirs = []
 
-    def add_dir(self, root):
+    def add_dir(self, root, recursive=True):
         if not root or not os.path.isdir(root):
             return
         root = os.path.normpath(root)
-        if root in self._dirs:
+        tag = (os.path.normcase(root), bool(recursive))
+        if tag in self._dirs:
             return
-        self._dirs.append(root)
-        for dirpath, _dirs, files in os.walk(root):
-            for fn in files:
+        self._dirs.append(tag)
+        candidates = []
+        if recursive:
+            for dirpath, dirs, files in os.walk(root):
+                dirs.sort()
+                for fn in files:
+                    stem, ext = os.path.splitext(fn)
+                    ext_l = ext.lower()
+                    if ext_l in _EXT_RANK:
+                        candidates.append((_EXT_RANK[ext_l], dirpath.lower(), fn.lower(), stem.lower(), os.path.join(dirpath, fn)))
+        else:
+            for fn in os.listdir(root):
+                full = os.path.join(root, fn)
+                if not os.path.isfile(full):
+                    continue
                 stem, ext = os.path.splitext(fn)
-                if ext.lower() in IMAGE_EXTS:
-                    self._by_stem.setdefault(stem.lower(), os.path.join(dirpath, fn))
+                ext_l = ext.lower()
+                if ext_l in _EXT_RANK:
+                    candidates.append((_EXT_RANK[ext_l], root.lower(), fn.lower(), stem.lower(), full))
+        candidates.sort()
+        for _rank, _dp, _fn, stem_l, full in candidates:
+            self._by_stem.setdefault(stem_l, full)
 
     def find(self, name):
         if not name:
             return None
-        key = os.path.splitext(name)[0].lower() if os.path.splitext(name)[1].lower() in IMAGE_EXTS else name.lower()
+        key = os.path.splitext(name)[0].lower() if os.path.splitext(name)[1].lower() in _EXT_RANK else name.lower()
         p = self._by_stem.get(key)
         if p:
             return p
         # 去掉 "#123456" 这类重名后缀再试
-        p = self._by_stem.get(re.sub(r'#\d+$', '', key))
-        return p
-
-    def find_containing(self, *words):
-        words = [w.lower() for w in words]
-        for stem, p in self._by_stem.items():
-            if all(w in stem for w in words):
-                return p
-        return None
+        return self._by_stem.get(_strip_hash_suffix(key))

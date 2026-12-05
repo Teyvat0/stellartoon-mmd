@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run unit tests
+        run: python -B -m unittest discover -s tests -p "test_*.py" -v
+      - name: Build and verify zip package
+        run: |
+          python -B tools/build_zip.py
+          python -B - << 'PY'
+          import pathlib, zipfile
+          zips = sorted(pathlib.Path('dist').glob('stellartoon_mmd-*.zip'))
+          assert zips, 'No zip generated in dist/'
+          with zipfile.ZipFile(zips[-1]) as zf:
+              names = set(zf.namelist())
+              assert 'stellartoon_mmd/LICENSE' in names, f'Missing LICENSE in {names}'
+              assert 'stellartoon_mmd/blender_manifest.toml' in names, f'Missing blender_manifest.toml in {names}'
+              assert 'stellartoon_mmd/__init__.py' in names
+          print('Verified package:', zips[-1])
+          PY

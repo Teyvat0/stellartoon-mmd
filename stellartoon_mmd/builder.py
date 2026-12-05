@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # 把 StellarToon 模板挂到 MMD 模型上
 import json
 import math
@@ -10,6 +11,7 @@ from .json_data import KIND_BASE, KIND_FACE, KIND_HAIR, KIND_WEAPON
 
 TPL_TAG = 'stmmd_tpl'          # 模板数据块上的标记
 CHAR_TAG = 'stmmd_char'        # 生成数据块上的角色名标记
+KEY_TAG = 'stmmd_key'          # 避免 Blender 63 字节名称截断的精确索引键
 ORIG_TAG = 'stmmd_orig'        # 网格上记录原始材质
 MOD_LV = 'STMMD Light Vectors'
 MOD_OL = 'STMMD Outlines'
@@ -27,8 +29,7 @@ REQUIRED_GROUPS = ('StellarToon - Base', 'StellarToon - Hair', 'StellarToon - Fa
 
 TEX_PREFIX = {KIND_BASE: 'Body', KIND_HAIR: 'Hair', KIND_WEAPON: 'Weapon'}
 
-# ---- JSON 字段 → 节点输入（参考 Character Setup Wizard 的 StellarToon_MaterialDataApplier，
-#      并按爻光/飞霄工程里作者实际填写的值补充）。每项: (节点输入名, [候选 JSON 字段，按顺序取第一个存在的])
+# ---- JSON 字段 → 节点输入
 BASE_MAP = []
 for _i in range(8):
     BASE_MAP += [
@@ -86,15 +87,26 @@ class BuildError(Exception):
     pass
 
 
+def _find_by_key(coll, key, char=None):
+    for d in coll:
+        if d.get(KEY_TAG) == key and (char is None or d.get(CHAR_TAG) == char):
+            return d
+    return None
+
+
 # ---------------------------------------------------------------- 模板
 def template_status(path):
     """检查模板文件，返回 (ok, 缺失项列表)。"""
     if not path or not os.path.isfile(path):
         return False, ['模板文件不存在']
-    with bpy.data.libraries.load(path, link=False) as (src, _dst):
-        mats = set(src.materials)
-        groups = set(src.node_groups)
-    missing = [n for n in TPL_MATERIALS.values() if n not in mats]
+    try:
+        with bpy.data.libraries.load(path, link=False) as (src, _dst):
+            mats = set(src.materials)
+            groups = set(src.node_groups)
+    except (OSError, RuntimeError) as exc:
+        return False, [f'无法读取模板: {exc}']
+    want_mats = list(TPL_MATERIALS.values()) + [n + ' Outlines' for n in TPL_MATERIALS.values()]
+    missing = [n for n in want_mats if n not in mats]
     missing += [n for n in REQUIRED_GROUPS if n not in groups]
     return not missing, missing
 
@@ -117,18 +129,22 @@ def load_template(path):
         ok, miss = template_status(path)
         if not ok:
             raise BuildError('模板缺少: ' + ', '.join(miss))
-        before_m = set(bpy.data.materials)
         before_g = set(bpy.data.node_groups)
-        with bpy.data.libraries.load(path, link=False) as (src, dst):
-            dst.materials = [n for n in missing if n in src.materials]
-            dst.node_groups = [n for n in missing_g if n in src.node_groups]
-        for m, n in zip(dst.materials, [n for n in missing if n in src.materials]):
+        try:
+            with bpy.data.libraries.load(path, link=False) as (src, dst):
+                loaded_m = [n for n in missing if n in src.materials]
+                loaded_g = [n for n in missing_g if n in src.node_groups]
+                dst.materials = list(loaded_m)
+                dst.node_groups = list(loaded_g)
+        except (OSError, RuntimeError) as exc:
+            raise BuildError(f'加载模板失败: {exc}') from exc
+        for m, n in zip(dst.materials, loaded_m):
             if m is None:
                 continue
             m[TPL_TAG] = n
             m.use_fake_user = True
             m.name = '[STMMD模板] ' + n
-        for g, n in zip(dst.node_groups, [n for n in missing_g if n in src.node_groups]):
+        for g, n in zip(dst.node_groups, loaded_g):
             if g is None:
                 continue
             g[TPL_TAG] = n
@@ -136,7 +152,6 @@ def load_template(path):
         # 模板材质带进来的子节点组也打上 fake user，避免保存时丢失
         for g in set(bpy.data.node_groups) - before_g:
             g.use_fake_user = True
-        del before_m
     for n in want_mats:
         result[n] = _find_tagged(bpy.data.materials, n)
     for n in want_groups:
@@ -150,7 +165,10 @@ def load_template(path):
 def _load_image(path, non_color):
     if not path:
         return None
-    img = bpy.data.images.load(path, check_existing=True)
+    try:
+        img = bpy.data.images.load(path, check_existing=True)
+    except (RuntimeError, OSError) as exc:
+        raise BuildError(f'读取贴图失败 ({path}): {exc}') from exc
     try:
         img.colorspace_settings.name = 'Non-Color' if non_color else 'sRGB'
     except TypeError:
@@ -251,7 +269,7 @@ def _needs_local(group, seen=None):
     return False
 
 
-def _localize_tree(tree, images, tag, copies):
+def _localize_tree(tree, images, tag, char, copies):
     """把 tree 里含贴图的节点组（任意深度）复制成本材质专用，并填入贴图。copies: {原名: 副本}。"""
     for n in tree.nodes:
         if n.type != 'GROUP' or not n.node_tree:
@@ -262,16 +280,18 @@ def _localize_tree(tree, images, tag, copies):
         base = _src_name(g)
         local = copies.get(base)
         if local is None:
-            if g.get('stmmd_owner') == tag:
+            key = f'{tag}:{base}'
+            if g.get(KEY_TAG) == key and g.get(CHAR_TAG) == char:
                 local = g
             else:
-                local = bpy.data.node_groups.get(f'{base} - {tag}')
-                if local is None or local.get('stmmd_owner') != tag:
+                local = _find_by_key(bpy.data.node_groups, key, char)
+                if local is None:
                     local = g.copy()
                     local.name = f'{base} - {tag}'
                 local['stmmd_src'] = base
                 local['stmmd_owner'] = tag
-                local[CHAR_TAG] = tag.split(':', 1)[0]
+                local[KEY_TAG] = key
+                local[CHAR_TAG] = char
                 local.use_fake_user = False
             copies[base] = local
             role = _texture_role(base)
@@ -280,7 +300,7 @@ def _localize_tree(tree, images, tag, copies):
                 if tex is not None and (images.get(role) is not None or role != 'stock'):
                     tex.image = images.get(role)
             else:
-                _localize_tree(local, images, tag, copies)
+                _localize_tree(local, images, tag, char, copies)
         n.node_tree = local
 
 
@@ -309,18 +329,21 @@ class TextureSet:
 def build_material(md, kind, char, tpl, index, opts, uv1_name):
     """根据一份 JSON 生成一个 StellarToon 材质和对应描边材质。"""
     tex = TextureSet(md, index, opts.get('facemap_override', '') if kind == KIND_FACE else '')
-    tag = f'{char}:{md.stem}'
-    mat_name = f'ST_{char}_{md.stem}'
+    uv_suffix = '' if uv1_name else ':nouv1'
+    key = f'{char}:{md.stem}{uv_suffix}'
+    tag = f'{char}:{md.stem}{uv_suffix}'
+    mat_name = f'ST_{char}_{md.stem}' + ('' if uv1_name else '_UV0')
 
     src = tpl[TPL_MATERIALS[kind]]
-    mat = bpy.data.materials.get(mat_name)
-    if mat is None or mat.get(CHAR_TAG) != char:
+    mat = _find_by_key(bpy.data.materials, key, char)
+    if mat is None:
         mat = src.copy()
         mat.name = mat_name
     mat.use_fake_user = False
     if TPL_TAG in mat:
         del mat[TPL_TAG]
     mat[CHAR_TAG] = char
+    mat[KEY_TAG] = key
     mat['stmmd_json'] = md.path
     mat['stmmd_kind'] = kind
     nt = mat.node_tree
@@ -349,11 +372,10 @@ def build_material(md, kind, char, tpl, index, opts, uv1_name):
         'stock': _load_image(tex.stock, True) if tex.stock else None,
     }
     stock_img = images['stock']
-    # 主节点组和它里面装贴图的子节点组都按材质复制，否则所有材质共用同一张 Ramp / FaceMap
     main_node = _main_group_node(mat)
     if main_node is None:
         raise BuildError(f'{mat.name}: 找不到 StellarToon 主节点组')
-    _localize_tree(nt, images, tag, {})
+    _localize_tree(nt, images, tag, char, {})
 
     n = nt.nodes.get('Body_Stockings')
     if n and stock_img:
@@ -372,21 +394,23 @@ def build_material(md, kind, char, tpl, index, opts, uv1_name):
     elif not opts.get('emission', False):
         set_input(main_node, 'Enable Emission', 0.0)
     else:
-        # 开了透明裁切（_EnableAlphaCutoff）的材质，主贴图 alpha 是透明遮罩不是发光遮罩，开发光会整片过曝
+        # 开了透明裁切（_EnableAlphaCutoff）的材质，主贴图 alpha 是透明遮罩不是发光遮罩
         glow = (md.get('_EmissionIntensity') or 0) > 0 and not (md.get('_EnableAlphaCutoff') or 0)
         set_input(main_node, 'Enable Emission', 1.0 if glow else 0.0)
 
     # 描边材质
     ol_src = tpl[TPL_MATERIALS[kind] + ' Outlines']
+    ol_key = f'{key}:outline'
     ol_name = mat_name + ' Outlines'
-    ol = bpy.data.materials.get(ol_name)
-    if ol is None or ol.get(CHAR_TAG) != char:
+    ol = _find_by_key(bpy.data.materials, ol_key, char)
+    if ol is None:
         ol = ol_src.copy()
         ol.name = ol_name
     ol.use_fake_user = False
     if TPL_TAG in ol:
         del ol[TPL_TAG]
     ol[CHAR_TAG] = char
+    ol[KEY_TAG] = ol_key
     ont = ol.node_tree
     n = ont.nodes.get('Image Texture.001')
     if n:
@@ -404,36 +428,43 @@ def build_material(md, kind, char, tpl, index, opts, uv1_name):
                     set_input(ol_node, f'Outline Color {i + 1}', v)
                     break
     mat['stmmd_outline'] = ol.name
-    mat['stmmd_outline_width'] = float(md.get('_OutlineWidth') or 0.045)
+    ow = md.get('_OutlineWidth')
+    mat['stmmd_outline_width'] = 0.045 if ow is None else float(ow)
     return mat, ol, tex.report(kind)
 
 
 def material_variant(mat, outline=True, cull=None):
-    """同一份参数的变体：不进描边遮罩（眼睛/牙齿等）或双面（MMD 里标了双面的材质）。
-    StellarToon 默认单面（背面剔除）：MMD 模型的“xx+”材质是翻转法线的内层，
-    不剔除背面的话，外层会被内层的背面（走 UV1 采样）盖住，裙摆一类部位看起来发黑/透明。"""
+    """同一份参数的变体：每次二次应用时用最新主材质同步重建，防止变体保留旧节点树或参数。"""
     if cull is None:
         cull = True
     if outline and cull:
         return mat
+    char = mat.get(CHAR_TAG)
+    base_key = mat.get(KEY_TAG, mat.name)
+    vkey = f'{base_key}:v:{int(bool(outline))}:{int(bool(cull))}'
     name = mat.name + ('' if outline else ' (无描边)') + ('' if cull else ' (双面)')
-    m = bpy.data.materials.get(name)
-    if m is None or m.get(CHAR_TAG) != mat.get(CHAR_TAG):
-        m = mat.copy()
+    existing = _find_by_key(bpy.data.materials, vkey, char)
+    m = mat.copy()
+    if existing is not None:
+        old_name = existing.name
+        existing.user_remap(m)
+        bpy.data.materials.remove(existing)
+        m.name = old_name
+    else:
         m.name = name
+    m.use_fake_user = False
     for k in (CHAR_TAG, 'stmmd_json', 'stmmd_kind', 'stmmd_outline', 'stmmd_outline_width'):
         if k in mat:
             m[k] = mat[k]
+    m[KEY_TAG] = vkey
     m.use_backface_culling = cull
     if not outline:
         m['stmmd_no_outline'] = True
         if 'stmmd_outline' in m:
             del m['stmmd_outline']
+    elif 'stmmd_no_outline' in m:
+        del m['stmmd_no_outline']
     return m
-
-
-def no_outline_variant(mat):
-    return material_variant(mat, outline=False, cull=mat.use_backface_culling)
 
 
 def _restore_slots(obj):
@@ -447,30 +478,44 @@ def _restore_slots(obj):
 
 
 def split_by_materials(context, arm, meshes):
-    """用 mmd_tools 的“按材质分开”把整块网格拆成每个材质一个物体（与手动 StellarToon 工程的做法一致）。
-    已经挂过 StellarToon 的网格先还原 MMD 原材质，因为 mmd_tools 拆分时按原材质名排序。"""
+    """用 mmd_tools 的“按材质分开”把整块网格拆成每个材质一个物体。"""
     if not hasattr(bpy.ops.mmd_tools, 'separate_by_materials'):
         raise BuildError('需要 mmd_tools 才能按材质拆分（或关闭“按材质拆分”选项）')
     todo = [o for o in meshes if len(o.material_slots) > 1]
     if not todo:
         return meshes, 0
+    hidden = [o.name for o in todo if o.hide_viewport]
+    if hidden:
+        raise BuildError('以下网格在视图中被禁用 (hide_viewport)，无法按材质拆分: ' + '、'.join(hidden[:4]))
     if context.mode != 'OBJECT':
         bpy.ops.object.mode_set(mode='OBJECT')
-    for obj in todo:
-        _restore_slots(obj)
-        for m in list(obj.modifiers):
-            if m.name.startswith(MOD_LV) or m.name.startswith(MOD_OL):
-                obj.modifiers.remove(m)
-        if CHAR_TAG in obj:
-            del obj[CHAR_TAG]
+
+    prev_selected = [o for o in context.view_layer.objects if o.select_get()]
+    prev_active = context.view_layer.objects.active
+    try:
+        for obj in todo:
+            _restore_slots(obj)
+            for m in list(obj.modifiers):
+                if m.name.startswith(MOD_LV) or m.name.startswith(MOD_OL):
+                    obj.modifiers.remove(m)
+            if CHAR_TAG in obj:
+                del obj[CHAR_TAG]
+            for o in context.view_layer.objects:
+                o.select_set(False)
+            obj.hide_set(False)
+            obj.select_set(True)
+            context.view_layer.objects.active = obj
+            bpy.ops.mmd_tools.separate_by_materials()
+    finally:
         for o in context.view_layer.objects:
             o.select_set(False)
-        obj.hide_set(False)
-        obj.select_set(True)
-        context.view_layer.objects.active = obj
-        bpy.ops.mmd_tools.separate_by_materials()
+        for o in prev_selected:
+            if o and o.name in context.view_layer.objects:
+                o.select_set(True)
+        if prev_active and prev_active.name in context.view_layer.objects:
+            context.view_layer.objects.active = prev_active
     from . import matching
-    return matching.model_meshes(arm), len(todo)
+    return matching.model_meshes(arm, context.scene), len(todo)
 
 
 # ---------------------------------------------------------------- 几何节点
@@ -543,16 +588,21 @@ def _new_empty(name, coll, display='PLAIN_AXES', size=0.1):
     return o
 
 
-def ensure_light(scene, coll, head_world):
+def ensure_light(scene, head_world):
     light = scene.get('stmmd_light')
     if isinstance(light, bpy.types.Object) and light.name in bpy.data.objects:
+        if light.name not in scene.collection.objects:
+            scene.collection.objects.link(light)
         return light
     for o in bpy.data.objects:
         if o.get('stmmd_light_dir'):
+            if o.name not in scene.collection.objects:
+                scene.collection.objects.link(o)
             scene['stmmd_light'] = o
             return o
-    o = _new_empty('Main Light Direction', coll, 'SINGLE_ARROW', 0.4)
+    o = _new_empty('Main Light Direction', scene.collection, 'SINGLE_ARROW', 0.4)
     o['stmmd_light_dir'] = True
+    o.rotation_mode = 'XYZ'
     o.location = head_world + Vector((0.6, -0.8, 0.4))
     o.rotation_euler = (-1.92, 0.0, 0.0)  # 与 StellarToon 模板默认值一致：正面偏上的主光
     scene['stmmd_light'] = o
@@ -563,14 +613,15 @@ FOLLOW_CON = 'STMMD 跟随灯光'
 
 
 def link_light(scene, target):
-    """让 Main Light Direction 跟着场景里的灯/物体转。
-    StellarToon 把空物体旋转后的 (0,0,-1) 当作“指向光源”的方向；
-    Blender 的日光/聚光/面光沿自身 -Z 照射，指向光源的方向是 +Z，所以要额外绕本地 X 转 180°。"""
-    light = ensure_light(scene, scene.collection, Vector((0, 0, 1.5)))
+    """让 Main Light Direction 跟着场景里的灯/物体转。"""
+    light = ensure_light(scene, Vector((0, 0, 1.5)))
+    light.rotation_mode = 'XYZ'
     for c in list(light.constraints):
         if c.name.startswith(FOLLOW_CON):
             light.constraints.remove(c)
     if target is None:
+        if 'stmmd_follow' in light:
+            del light['stmmd_follow']
         return light, None
     if target == light:
         raise BuildError('不能让 Main Light Direction 跟随它自己')
@@ -618,11 +669,15 @@ def ensure_rig(context, arm, char):
     if bone is None:
         raise BuildError('找不到头部骨骼（頭 / head），无法放置头部方向空物体')
     pb = arm.pose.bones[bone]
+    rest_b = arm.data.bones[bone]
     head_mat = arm.matrix_world @ pb.matrix
+    rest_mat = arm.matrix_world @ rest_b.matrix_local
     head_world = head_mat.translation.copy()
-    rot = arm.matrix_world.to_3x3().normalized()
-    fwd = (rot @ Vector((0, -1, 0))).normalized() * 0.78   # MMD 模型面朝 -Y
-    up = (rot @ Vector((0, 0, 1))).normalized() * 0.54
+    arm_rot = arm.matrix_world.to_3x3().normalized()
+    # 计算当前 Pose 相对于 Rest Pose 的旋转增量，非 T-Pose 时也能精准对准脸部朝向
+    delta_rot = head_mat.to_3x3().normalized() @ rest_mat.to_3x3().normalized().inverted()
+    fwd = (delta_rot @ arm_rot @ Vector((0, -1, 0))).normalized() * 0.78   # MMD 模型 Rest Pose 面朝 -Y
+    up = (delta_rot @ arm_rot @ Vector((0, 0, 1))).normalized() * 0.54
 
     def get_or_new(key, name, display, size):
         for o in coll.objects:
@@ -650,25 +705,40 @@ def ensure_rig(context, arm, char):
         o.location = off
         o.rotation_euler = (0, 0, 0)
 
-    light = ensure_light(scene, coll, head_world)
+    light = ensure_light(scene, head_world)
     return {'origin': origin, 'forward': forward, 'up': upo, 'light': light, 'collection': coll,
             'head_bone': bone}
 
 
 # ---------------------------------------------------------------- 主流程
-# 描边 GN 内部：偏移 = 法线 × Outline Thickness × 0.01 × 0.08（不用顶点色时）× 距离倍率（屏幕空间时）
 _GN_FACTOR = 0.01 * 0.08
-# 游戏 _OutlineWidth 典型值 0.045 时：世界空间约为模型身高的 0.12%，屏幕空间约为相机距离的 0.06%
 _WORLD_RATIO = 0.0012
 _SCREEN_RATIO = 0.0006
 
 
-def model_height(meshes):
+def model_height(meshes, arm=None):
+    """优先使用并缓存骨架 Rest 身高，避免蹲姿/跳起等动画改变描边粗细。"""
+    if arm is not None:
+        cached = arm.get('stmmd_height')
+        if isinstance(cached, (int, float)) and cached > 0.1:
+            return float(cached)
+        if arm.type == 'ARMATURE' and len(arm.data.bones):
+            zs = []
+            for b in arm.data.bones:
+                zs.append((arm.matrix_world @ b.head_local).z)
+                zs.append((arm.matrix_world @ b.tail_local).z)
+            h = max(zs) - min(zs)
+            if h > 0.1:
+                arm['stmmd_height'] = float(h)
+                return float(h)
     zs = []
     for o in meshes:
         for c in o.bound_box:
             zs.append((o.matrix_world @ Vector(c)).z)
-    return (max(zs) - min(zs)) if zs else 1.6
+    h = (max(zs) - min(zs)) if zs else 1.6
+    if arm is not None and h > 0.1:
+        arm['stmmd_height'] = float(h)
+    return h if h > 0.1 else 1.6
 
 
 def outline_thickness(width, opts, height):
@@ -693,7 +763,8 @@ def setup_outline_modifier(obj, tpl, opts, camera, height=1.6):
     widths = [float(m.get('stmmd_outline_width', 0.045)) for m in mats]
     screen = bool(opts.get('screen_space') and camera)
     thickness = outline_thickness(sum(widths) / len(widths), dict(opts, screen_space=screen), height)
-    if any(m.get('stmmd_kind') == KIND_FACE for m in mats):
+    # 仅在纯脸部材质网格上乘 face_outline_scale，避免未拆分整网时把脸部缩放松弛乘到全身
+    if all(m.get('stmmd_kind') == KIND_FACE for m in mats):
         thickness *= opts.get('face_outline_scale', 1.0)
     count = 0
     for start in range(0, len(mats), 5):
@@ -731,28 +802,30 @@ def apply_to_model(context, arm, meshes, assignments, materials_data, index, cha
     materials_data: {json_stem: (MaterialData, kind)}
     """
     tpl = load_template(template_path)
-    uv1 = ''
-    if opts.get('use_uv1', True) and meshes and all('UV1' in o.data.uv_layers for o in meshes):
-        uv1 = 'UV1'
+    want_uv1 = bool(opts.get('use_uv1', True))
 
     built = {}
     warnings = []
-    for orig_name, (stem, _outline) in assignments.items():
-        if not stem or stem in built:
-            continue
+
+    def get_built(stem, obj_uv1):
+        cache_key = (stem, obj_uv1)
+        if cache_key in built:
+            return built[cache_key]
         md, kind = materials_data[stem]
-        mat, _ol, miss = build_material(md, kind, char, tpl, index, opts, uv1)
+        mat, _ol, miss = build_material(md, kind, char, tpl, index, opts, obj_uv1)
         mat.use_backface_culling = True   # 与 MMD 一致的单面；双面材质走 material_variant
-        built[stem] = mat
+        built[cache_key] = mat
         if miss:
             warnings.append(f'{md.stem} 缺贴图: ' + '、'.join(miss))
+        return mat
 
     rig = ensure_rig(context, arm, char)
     camera = context.scene.camera
-    height = model_height(meshes)
+    height = model_height(meshes, arm)
 
     changed = 0
     for obj in meshes:
+        obj_uv1 = 'UV1' if (want_uv1 and 'UV1' in obj.data.uv_layers) else ''
         orig = json.loads(obj.get(ORIG_TAG, '{}'))
         touched = False
         for i, slot in enumerate(obj.material_slots):
@@ -767,20 +840,25 @@ def apply_to_model(context, arm, meshes, assignments, materials_data, index, cha
                     if restored:
                         slot.material = restored
                 continue
+            base_mat = get_built(stem, obj_uv1)
             src_mat = bpy.data.materials.get(src_name)
             cull = src_mat.use_backface_culling if src_mat is not None else True
-            target = material_variant(built[stem], outline, cull)
+            target = material_variant(base_mat, outline, cull)
             orig.setdefault(str(i), src_name)
             slot.material = target
             touched = True
             changed += 1
         if orig:
             obj[ORIG_TAG] = json.dumps(orig, ensure_ascii=False)
+        elif ORIG_TAG in obj:
+            del obj[ORIG_TAG]
         if not touched:
             for mname in (MOD_LV,):
                 if obj.modifiers.get(mname):
                     obj.modifiers.remove(obj.modifiers[mname])
             setup_outline_modifier(obj, tpl, {'outline': False}, camera)
+            if CHAR_TAG in obj:
+                del obj[CHAR_TAG]
             continue
         lv = _ensure_mod(obj, MOD_LV, tpl[GN_LIGHT])
         set_gn_inputs(lv, {'Light Direction': rig['light'], 'Head Origin': rig['origin'],
@@ -826,7 +904,6 @@ def goo_render_problems(scene):
 def set_goo_render(scene):
     if is_goo_build():
         try:
-            # Goo 4.x 里 'BLENDER_EEVEE' 就是界面上的“Goo Engine”（旧版 EEVEE），不是 EEVEE Next
             scene.render.engine = 'BLENDER_EEVEE'
         except TypeError:
             pass
@@ -838,7 +915,7 @@ def set_goo_render(scene):
 
 def update_outlines(context, arm, meshes, template_path, opts):
     tpl = load_template(template_path)
-    height = model_height(meshes)
+    height = model_height(meshes, arm)
     n = 0
     for obj in meshes:
         if obj.get(CHAR_TAG):
@@ -867,18 +944,37 @@ def revert_model(context, arm, meshes):
         if coll:
             for o in list(coll.objects):
                 if o.get('stmmd_light_dir'):
-                    # 主光可能被其他角色共用，移到场景根集合保留
-                    still_used = any(ob.get(CHAR_TAG) and ob.get(CHAR_TAG) != char for ob in bpy.data.objects
-                                     if ob.type == 'MESH')
+                    still_used = any(
+                        ob.get(CHAR_TAG) and ob.get(CHAR_TAG) != char
+                        for ob in context.scene.objects if ob.type == 'MESH'
+                    )
                     if still_used:
-                        context.scene.collection.objects.link(o)
+                        if o.name not in context.scene.collection.objects:
+                            context.scene.collection.objects.link(o)
                         coll.objects.unlink(o)
                         continue
+                if o.get('stmmd_light_dir') and 'stmmd_light' in context.scene:
+                    del context.scene['stmmd_light']
                 bpy.data.objects.remove(o)
             bpy.data.collections.remove(coll)
-        for coll in (bpy.data.materials, bpy.data.node_groups):
-            for d in list(coll):
-                if d.get(CHAR_TAG) == char and d.users == 0:
-                    coll.remove(d)
-        del arm[CHAR_TAG]
+        # 若公共主光本就在场景根集合里，且当前已无任何其它角色使用，则一并清理
+        still_any = any(ob.get(CHAR_TAG) for ob in context.scene.objects if ob.type == 'MESH')
+        if not still_any:
+            light = context.scene.get('stmmd_light')
+            if isinstance(light, bpy.types.Object) and light.name in bpy.data.objects:
+                bpy.data.objects.remove(light)
+            if 'stmmd_light' in context.scene:
+                del context.scene['stmmd_light']
+        # 多轮迭代清理所有零用户嵌套材质和子节点组
+        while True:
+            removed = False
+            for coll_data in (bpy.data.materials, bpy.data.node_groups):
+                for d in list(coll_data):
+                    if d.get(CHAR_TAG) == char and d.users == 0:
+                        coll_data.remove(d)
+                        removed = True
+            if not removed:
+                break
+        if CHAR_TAG in arm:
+            del arm[CHAR_TAG]
     return restored
