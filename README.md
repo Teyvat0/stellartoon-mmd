@@ -2,9 +2,11 @@
 
 > **一句话介绍**：在 Goo Engine 里，按《崩坏：星穹铁道》的游戏材质 JSON 和贴图，一键给导入好的 MMD 模型换上 StellarToon 卡通渲染、描边和头部/主光绑定。
 
-| 爻光 | 飞霄 | 阿格莱雅 |
+![StellarToon MMD 效果封面](docs/images/banner.jpg)
+
+| 阿格莱雅 | 飞霄 | 黄泉 |
 |:---:|:---:|:---:|
-| ![爻光](docs/images/yaoguang.png) | ![飞霄](docs/images/feixiao.png) | ![阿格莱雅](docs/images/aglaea.png) |
+| ![阿格莱雅](docs/images/aglaea_hd.jpg) | ![飞霄](docs/images/feixiao_hd.jpg) | ![黄泉](docs/images/acheron_hd.jpg) |
 
 *以上是插件直接出图的效果，无需手工一个个去连上百个材质节点。*
 
@@ -87,7 +89,7 @@
 
 1. **为什么角色的脸一团黑？**
    - 99% 是没用 **Goo Engine**（旧版 EEVEE）或者没开 **屏幕空间反射 + 折射**。点面板顶部的 **`修正渲染设置`** 即可解决（注意在 Goo 4.x 里叫 `Goo Engine`，不要选成 `EEVEE Next`）。
-   ![打开与关闭屏幕空间反射对比](docs/images/ssr_off_on.png)
+   ![打开与关闭屏幕空间反射对比](docs/images/ssr_compare.jpg)
 2. **为什么全身发黑、没有阴影？**
    - 检查偏好设置里的模板状态是否为 **`模板可用`**；
    - 检查角色目录 `Textures/` 里是否缺少 Ramp 图或 LightMap（缺失时应用顶部会有警告提示）。
@@ -128,3 +130,6 @@ python -B tools/build_zip.py
 ### 许可证与致谢
 - 本仓库代码以 **GPL-3.0-or-later** 协议开源，见 [LICENSE](LICENSE)。
 - 着色器模板参考与致谢：[festivities/Blender-StellarToon](https://github.com/festivities/Blender-StellarToon)、[Character Setup Wizard](https://github.com/michael-gh1/Addons-And-Tools-For-Blender-miHoYo-Shaders)、[Goo Engine](https://github.com/dillongoostudios/goo-engine)、[blender_mmd_tools](https://github.com/MMD-Blender/blender_mmd_tools)、[HoyoToon](https://github.com/Hoyotoon/HoyoToon)。
+
+### 开发方式
+本项目的代码、测试与文档由 AI 编程代理（含 Antigravity / Gemini）协助完成，作者负责需求、方向与验收。
