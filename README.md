@@ -9,7 +9,8 @@
 *以上是插件直接出图的效果，无需手工一个个去连上百个材质节点。*
 
 > [!IMPORTANT]
-> **版权与免责声明**：本插件**不包含**任何 StellarToon 模板文件、角色 PMX 模型、游戏材质 JSON 或贴图。请自行准备并确认拥有使用权；《崩坏：星穹铁道》及相关美术资源版权归 miHoYo / HoYoverse 所有。
+> **版权与免责声明**：本插件已按 **GPL-3.0** 协议随包附带修复版 `StellarToon-MMD-fix.blend`（衍生自 [festivities/Blender-StellarToon](https://github.com/festivities/Blender-StellarToon)，详情见 `stellartoon_mmd/assets/NOTICE-StellarToon.txt`），安装即可直接套用。
+> **本插件不包含任何角色 PMX 模型、游戏内材质 JSON、贴图或通用 FaceMap，也不提供游戏资源获取地址。使用前必须自行准备合法获得的对应角色游戏内 JSON 与贴图；《崩坏：星穹铁道》及相关美术资源版权归 miHoYo / HoYoverse 所有。**
 
 ---
 
@@ -19,21 +20,23 @@
    StellarToon 依赖 Goo Engine 独有的渲染节点，普通官方 Blender 渲染脸部会发黑或出不来效果。下载：[dillongoostudios/goo-engine](https://github.com/dillongoostudios/goo-engine)。
 2. **MMD Tools 插件**
    用于在 Blender 中导入 `.pmx` 模型，以及在应用前按材质拆分网格。下载与安装：[MMD-Blender/blender_mmd_tools](https://github.com/MMD-Blender/blender_mmd_tools)。
-3. **StellarToon 模板工程（`.blend`）**
-   包含 `StellarToon - Base / Hair / Face / Weapon` 材质与对应 `Outlines` 材质、以及 `Light Vectors` / `StellarToon - Outlines GN` 节点组的工程（如 `StellarToon-MMD-fix.blend`）。
-4. **角色的游戏 JSON 与贴图目录**
-   包含角色 `Materials/`（JSON 文件）和 `Textures/`（贴图文件）的文件夹，以及可选的通用面部阴影贴图目录（存放 `W_170_Lady_FaceMap_00.png`、`M_180_Male_FaceMap_00.png` 等）。
+3. **StellarToon 模板工程（已随插件附带）**
+   插件包内置了修复版 `StellarToon-MMD-fix.blend`（含 `StellarToon - Base / Hair / Face / Weapon` 材质、对应 `Outlines` 材质及 `Light Vectors` / `StellarToon - Outlines GN` 节点组），安装后开箱即用。该模板基于 GPL-3.0 协议二次分发，原版仓库：[festivities/Blender-StellarToon](https://github.com/festivities/Blender-StellarToon)（如需更换其它模板，可在插件偏好设置手动指定路径覆盖）。
+4. **《崩坏：星穹铁道》游戏内材质 JSON 与贴图目录（必需，请自行获取）**
+   插件不提供也不附带游戏数据（不提供提取工具或下载站点地址），使用前**必须自行获取并准备好**对应角色的游戏内资产，包含：
+   - 角色资源目录：至少包含 `Materials/`（Unity 材质 JSON）与 `Textures/`（对应贴图文件）；
+   - 通用面部阴影贴图目录（可选）：存放 `W_170_Lady_FaceMap_00.png`、`M_180_Male_FaceMap_00.png` 等通用面部 SDF 贴图。
 
 ---
 
 ## 二、3 分钟上手步骤
 
-### 第 1 步：安装并填好模板
-1. 从 [Releases](https://github.com/Teyvat0/stellartoon-mmd/releases) 下载 `stellartoon_mmd-0.1.1.zip`（**不要解压**）。
+### 第 1 步：安装并检查设置
+1. 从 [Releases](https://github.com/Teyvat0/stellartoon-mmd/releases) 下载 `stellartoon_mmd-0.1.2.zip`（**不要解压**）。
 2. 在 Goo Engine 打开 **编辑 → 偏好设置 → 插件 → 从磁盘安装…**（4.2+ 在右上角下拉菜单里），选中 ZIP 安装并勾选启用 **StellarToon MMD**。
-3. 展开插件偏好设置，填入：
-   - **StellarToon 模板 .blend**：选择你的模板文件，下方显示 **`模板可用`** 即可。
-   - **面部阴影贴图目录**：选放有通用 FaceMap 的文件夹（可选）。
+3. 展开插件偏好设置确认：
+   - **自定义模板 .blend（可选）**：保持留空即可自动使用内置的 `StellarToon-MMD-fix.blend`（下方显示 **`模板可用（内置 StellarToon-MMD-fix.blend）`**）；也可手动选别的模板覆盖。
+   - **面部阴影贴图目录**：填入存放你自备的通用 FaceMap 的文件夹（可选）。
 
 ### 第 2 步：导入模型并匹配材质
 1. 用 **文件 → 导入 → MikuMikuDance Model (.pmx)** 导入角色模型（比例通常保持默认 `0.08`）。
@@ -101,6 +104,10 @@
 
 ## 五、版本历史、许可与开发说明
 
+### v0.1.2（当前版本）
+- 依据 GPL-3.0 协议合法随包附带修复版 `StellarToon-MMD-fix.blend`（源自 `festivities/Blender-StellarToon`）及 `NOTICE-StellarToon.txt`，安装后开箱即用；偏好设置仍支持手动选择自定义 `.blend` 覆盖；
+- 在面板提示与文档中进一步明确：必须自行获取角色对应的游戏内材质 JSON 与贴图。
+
 ### v0.1.1 主要改进
 - 修复二次修改选项重跑时「(双面) / (无描边)」材质变体未同步更新节点树的问题；
 - 修复已应用模型二次点击「读取并自动匹配」时原本成果被当成已挂材质跳过的问题（现可完整反查并保留原绑定）；
@@ -114,7 +121,7 @@
 # 运行纯 Python 单元测试
 python -B -m unittest discover -s tests -p "test_*.py" -v
 
-# 构建安装 ZIP（输出到 dist/stellartoon_mmd-0.1.1.zip）
+# 构建安装 ZIP（输出到 dist/stellartoon_mmd-0.1.2.zip）
 python -B tools/build_zip.py
 ```
 

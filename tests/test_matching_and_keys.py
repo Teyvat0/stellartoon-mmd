@@ -102,6 +102,24 @@ class MatchingAndKeysTests(unittest.TestCase):
         diff = matching._alpha_weighted_rgb_diff(rgb_a, alp_a, rgb_b, alp_b)
         self.assertAlmostEqual(diff, 0.0, places=5)
 
+    def test_bundled_template_and_package_build(self):
+        import zipfile
+        from tools import build_zip
+
+        assets_dir = ROOT / 'stellartoon_mmd' / 'assets'
+        self.assertTrue((assets_dir / 'StellarToon-MMD-fix.blend').is_file())
+        self.assertTrue((assets_dir / 'NOTICE-StellarToon.txt').is_file())
+
+        out_zip = ROOT / 'dist' / f'stellartoon_mmd-{build_zip.addon_version()}.zip'
+        build_zip.main()
+        self.assertTrue(out_zip.is_file())
+        with zipfile.ZipFile(out_zip) as zf:
+            names = set(zf.namelist())
+        self.assertIn('stellartoon_mmd/assets/StellarToon-MMD-fix.blend', names)
+        self.assertIn('stellartoon_mmd/assets/NOTICE-StellarToon.txt', names)
+        self.assertIn('stellartoon_mmd/LICENSE', names)
+        self.assertIn('stellartoon_mmd/blender_manifest.toml', names)
+
 
 if __name__ == '__main__':
     unittest.main()

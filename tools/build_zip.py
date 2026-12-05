@@ -10,7 +10,8 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PKG = 'stellartoon_mmd'
 EXCLUDE_FILES = {'.DS_Store', 'Thumbs.db'}
-EXCLUDE_EXTS = ('.pyc', '.pyo', '.blend', '.blend1', '.blend2')
+EXCLUDE_EXTS = ('.pyc', '.pyo', '.blend1', '.blend2')
+ALLOWED_BLENDS = {'StellarToon-MMD-fix.blend'}
 
 
 def addon_version():
@@ -34,6 +35,8 @@ def main():
         dirs[:] = sorted(d for d in dirs if d != '__pycache__')
         for name in sorted(files):
             if name in EXCLUDE_FILES or name.endswith(EXCLUDE_EXTS):
+                continue
+            if name.endswith('.blend') and name not in ALLOWED_BLENDS:
                 continue
             path = os.path.join(base, name)
             arc = os.path.relpath(path, ROOT).replace('\\', '/')

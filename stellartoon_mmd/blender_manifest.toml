@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "stellartoon_mmd"
-version = "0.1.1"
+version = "0.1.2"
 name = "StellarToon MMD"
 tagline = "一键将 MMD 模型材质替换为 StellarToon（星穹铁道风格）节点组并绑定主光与描边"
 maintainer = "Teyvat0"

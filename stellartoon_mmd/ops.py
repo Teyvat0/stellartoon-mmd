@@ -10,6 +10,7 @@ from . import builder, matching
 from .json_data import KIND_FACE, KIND_LABELS, TextureIndex, scan_materials
 
 ADDON_ID = __package__
+BUNDLED_TEMPLATE = os.path.join(os.path.dirname(__file__), 'assets', 'StellarToon-MMD-fix.blend')
 
 # 扫描结果缓存：{角色目录: (MaterialData 列表, TextureIndex)}
 _cache = {}
@@ -21,6 +22,16 @@ def prefs(context=None):
     context = context or bpy.context
     addon = context.preferences.addons.get(ADDON_ID)
     return addon.preferences if addon else None
+
+
+def effective_template_path(p):
+    """返回 (实际使用的模板路径, 是否来自插件内置)。用户填写了自定义路径时优先使用用户路径。"""
+    custom = bpy.path.abspath(p.template_path).strip() if (p and getattr(p, 'template_path', '')) else ''
+    if custom:
+        return custom, False
+    if os.path.isfile(BUNDLED_TEMPLATE):
+        return BUNDLED_TEMPLATE, True
+    return '', False
 
 
 def _cached_template_status(path):
@@ -143,8 +154,8 @@ class STMMD_Prefs(bpy.types.AddonPreferences):
     bl_idname = ADDON_ID
 
     template_path: StringProperty(
-        name='StellarToon 模板 .blend', subtype='FILE_PATH',
-        description='自行准备的 StellarToon 工程（例如 StellarToon-MMD-fix.blend），插件只从中追加材质和节点组')
+        name='自定义模板 .blend（可选）', subtype='FILE_PATH',
+        description='留空默认使用插件附带的 StellarToon-MMD-fix.blend（源自 festivities/Blender-StellarToon，GPL-3.0）；也可手动选择其他模板覆盖')
     facemap_dir: StringProperty(
         name='面部阴影贴图目录', subtype='DIR_PATH',
         description='存放 W_170_Lady_FaceMap_00.png 等通用面部 SDF 贴图的文件夹')
@@ -152,12 +163,16 @@ class STMMD_Prefs(bpy.types.AddonPreferences):
     def draw(self, context):
         col = self.layout.column()
         col.prop(self, 'template_path')
-        ok, missing = _cached_template_status(bpy.path.abspath(self.template_path)) if self.template_path else (False, ['未设置'])
+        tpl, is_bundled = effective_template_path(self)
+        ok, missing = _cached_template_status(tpl) if tpl else (False, ['未找到模板'])
         row = col.row()
-        row.label(text='模板可用' if ok else '模板不可用: ' + '，'.join(missing[:4]),
-                  icon='CHECKMARK' if ok else 'ERROR')
+        if ok:
+            label = '模板可用（内置 StellarToon-MMD-fix.blend）' if is_bundled else '模板可用（自定义模板）'
+        else:
+            label = '模板不可用: ' + '，'.join(missing[:4])
+        row.label(text=label, icon='CHECKMARK' if ok else 'ERROR')
         col.prop(self, 'facemap_dir')
-        col.label(text='插件不附带任何模板或游戏资源，请使用你自己有权使用的文件。', icon='INFO')
+        col.label(text='插件已按 GPL-3.0 附带 StellarToon 修复版模板，但不含任何游戏模型、材质 JSON、贴图或 FaceMap，请自行准备。', icon='INFO')
 
 
 # ---------------------------------------------------------------- 操作符
@@ -267,10 +282,10 @@ class STMMD_OT_apply(bpy.types.Operator):
     def execute(self, context):
         st = context.scene.stmmd
         p = prefs(context)
-        if p is None or not p.template_path:
-            self.report({'ERROR'}, '请先在插件偏好设置里选择模板 .blend')
+        tpl, _is_bundled = effective_template_path(p)
+        if not tpl:
+            self.report({'ERROR'}, '未找到可用模板 .blend，请在插件偏好设置中选择')
             return {'CANCELLED'}
-        tpl = bpy.path.abspath(p.template_path)
         arm = _target_armature(context, st)
         if arm is None:
             self.report({'ERROR'}, '找不到模型骨架，请先选中模型并点“读取并自动匹配”')
@@ -363,8 +378,9 @@ class STMMD_OT_update_outlines(bpy.types.Operator):
     def execute(self, context):
         st = context.scene.stmmd
         p = prefs(context)
-        if p is None or not p.template_path:
-            self.report({'ERROR'}, '请先在插件偏好设置里选择模板 .blend')
+        tpl, _is_bundled = effective_template_path(p)
+        if not tpl:
+            self.report({'ERROR'}, '未找到可用模板 .blend，请在插件偏好设置中选择')
             return {'CANCELLED'}
         arm = _target_armature(context, st)
         if arm is None:
@@ -373,8 +389,7 @@ class STMMD_OT_update_outlines(bpy.types.Operator):
         opts = {'outline': st.outline, 'screen_space': st.screen_space, 'outline_scale': st.outline_scale,
                 'face_outline_scale': st.face_outline_scale}
         try:
-            n = builder.update_outlines(context, arm, matching.model_meshes(arm, context.scene),
-                                        bpy.path.abspath(p.template_path), opts)
+            n = builder.update_outlines(context, arm, matching.model_meshes(arm, context.scene), tpl, opts)
         except builder.BuildError as e:
             self.report({'ERROR'}, str(e))
             return {'CANCELLED'}
@@ -489,9 +504,10 @@ class STMMD_PT_main(bpy.types.Panel):
         layout = self.layout
         st = context.scene.stmmd
         p = prefs(context)
-        if p is None or not p.template_path:
+        tpl, _is_bundled = effective_template_path(p)
+        if not tpl:
             box = layout.box()
-            box.label(text='先在插件偏好设置里选择模板 .blend', icon='ERROR')
+            box.label(text='未找到可用模板 .blend，请在偏好设置中选择', icon='ERROR')
             box.operator('preferences.addon_show', text='打开偏好设置').module = ADDON_ID
         arm = active_armature(context)
         probs = builder.goo_render_problems(context.scene)

@@ -1,0 +1,15 @@
+StellarToon-MMD-fix.blend Attribution & License Notice
+=====================================================
+
+`StellarToon-MMD-fix.blend` bundled in `stellartoon_mmd/assets/` is an MMD-adapted
+template derived from the StellarToon Blender shader by festivities:
+
+  Source Repository: https://github.com/festivities/Blender-StellarToon
+  License: GNU General Public License v3.0 (GPL-3.0)
+
+In accordance with the upstream project's rules and GPL-3.0:
+- The bundled file contains only shader node groups and materials for Goo Engine.
+- It contains NO Honkai: Star Rail character meshes, textures, JSON files, or
+  FaceMap images. Users must supply their own lawfully obtained game assets
+  (Materials/*.json and Textures/*) separately.
+- The full GPL-3.0 license text is included in `LICENSE`.

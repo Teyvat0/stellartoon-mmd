@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 *.pyo
 *.blend
+!stellartoon_mmd/assets/StellarToon-MMD-fix.blend
 *.blend1
 *.blend2
 dist/
